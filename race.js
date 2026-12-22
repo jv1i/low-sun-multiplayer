@@ -101,7 +101,7 @@ export class Race{
   finish(){const g=this.g,t=now_();g.score=Math.round(g.slides)+g.passes+timeWorth(g.done.t);this.mine=Math.max(1,Math.round(t-this.T-(g.time-g.done.t)*1000));this.ph='end';this.rdy=false;this.panel()}
   // ---------- every picture
   tick(now){this.stamp=now;if(this.auto&&this.h.can()){this.auto=false;this.enter()}
-    if(!this.on){if(now-this.tickAt>500){this.tickAt=now;const o=this.peers.filter(p=>!p.sameTab&&p.kind==='viewer');this.put('duo',o.some(read)?'Race a friend: somebody is waiting':o.length?'Race a friend: somebody is here':'Race a friend')}return}
+    if(!this.on)return;
     if(this.ph==='count'){if(!this.here||this.lead===1&&this.T-now<1200&&this.d?.n!==this.n)this.back();else if(now>=this.T)this.begin(now)}
     if(this.riding){const g=this.g,f=this.friend;if(!this.here&&!this.quit&&!this.their){this.quit=true;this.h.pop('Your friend left','',1800,1)}
       if(now-this.gapAt>200){this.gapAt=now;const d=Math.round(f.gap*3.28084);$('clock').lastChild.textContent=this.their?'friend has finished':!f.fresh?this.quit?'friend left':'waiting for signal':d?`friend ${Math.abs(d)} ft ${d>0?'ahead':'behind'}`:'side by side'}}
