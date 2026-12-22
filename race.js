@@ -1,8 +1,9 @@
-// Two people on the same road at the same time. Everything goes through the page's live room as presence: each side keeps telling where its rider is, and the newest word counts.
+// Two people on the same road at the same time. Everything goes through a room (net.js) as presence: each side keeps telling where its rider is, and the newest word counts.
 // Each rider belongs to the page he is steered on. The other page moves a copy of him, runs the same moves on it, and puts it where he must be by now. Nobody can bump anybody.
 import {Ride,START,timeWorth} from './game.js';
 import {FINISH,RUN,clamp,mix,sst} from './world.js';
 import {ROADS,go} from './roads.js';
+import {Room,newCode,isCode} from './net.js';
 const $=id=>document.getElementById(id),ease=(x,to,rate,dt)=>to+(x-to)*Math.exp(-rate*dt),num=x=>Number.isFinite(x)?x:0,r3=x=>Math.round(x*1000)/1000,now_=()=>performance.now();
 const COUNT=4000,SEND=40,LOST=4000,FAR=6;   // ms from both being ready to the start. ms between two words. ms of silence after which somebody is gone. metres off after which the copy jumps instead of gliding
 const WORD=n=>ROADS.find(r=>r.name===n)?.word||'another road';
@@ -36,20 +37,25 @@ const read=p=>{const d=p?.presence?.duo;if(!d||typeof d!=='object'||d.v!==1)retu
 
 // ---------- the race: lobby, count, ride, end. h: what play.js lends (g, pop, can, enter, leave, start)
 export class Race{
-  constructor(h){this.h=h;this.g=h.g;this.nico=h.g.mate;this.friend=null;this.on=false;this.ph='lobby';this.room=undefined;this.peers=[];this.me=null;this.with=null;this.n=0;this.shown='';this.tickAt=0;this.forget();
+  constructor(h){this.h=h;this.g=h.g;this.nico=h.g.mate;this.friend=null;this.on=false;this.ph='lobby';this.room=null;this.peers=[];this.me=null;this.with=null;this.n=0;this.shown='';this.tickAt=0;this.forget();
     const q=new URLSearchParams(location.search.slice(1)+'&'+location.hash.slice(1));this.auto=!!q.get('race');
-    const on=(id,f)=>{const e=$(id);if(e)e.onclick=()=>{e.blur();f()}};on('duo',()=>this.enter());on('d_ready',()=>this.ready());on('d_leave',()=>this.leave());on('d_out',()=>this.leave());on('d_go',()=>{if(!this.other)return;const x=new URLSearchParams(location.hash.slice(1));x.set('race','1');location.hash=x.toString();go(this.other)});
-    Promise.resolve(globalThis.claude?.use?.('room')).then(r=>{this.room=r||null;if(!r)return;const lost=e=>{this.room=null;this.peers=[];this.code=e?.code||'lost'};r.onPeers(c=>this.look(c.peers),lost);r.onConnection(x=>this.wire=x,lost)}).catch(()=>{this.room=null});
+    const on=(id,f)=>{const e=$(id);if(e)e.onclick=()=>{e.blur();f()}};on('duo',()=>this.enter());on('d_ready',()=>this.ready());on('d_leave',()=>this.leave());on('d_out',()=>this.leave());on('d_copy',()=>{const u=$('d_url');(navigator.clipboard?navigator.clipboard.writeText(u.value):Promise.reject()).then(()=>{this.put('d_copy','Copied');setTimeout(()=>this.put('d_copy','Copy link'),1500)},()=>{u.focus();u.select()})});on('d_go',()=>{if(!this.other)return;const x=new URLSearchParams(location.hash.slice(1));x.set('race','1');location.hash=x.toString();go(this.other)});
+    // a race link pasted over this page only changes the hash, and the browser doesn't load it again: done here, so the road and room in it count
+    addEventListener('hashchange',()=>{const c=new URLSearchParams(location.hash.slice(1)).get('room');if(isCode(c)&&c!==this.room?.code)location.reload()});
     this.beat=-1e9;setInterval(()=>this.say(),SEND)}
   get riding(){return this.on&&this.ph==='ride'}
   get lobby(){return this.on&&(this.ph==='lobby'||this.ph==='count')}
   forget(){this.rtts=[];this.off=null;this.heard=null;this.d=null;this.at=0}
+  // the room is made the first time one races: with a room code in the address this page joins it, otherwise it opens its own
+  join(){if(this.room)return;const c=new URLSearchParams(location.hash.slice(1)).get('room');this.room=isCode(c)?new Room(c,false):new Room(newCode(),true);this.room.onPeers(p=>this.look(p.peers))}
+  // what the host sends a friend: this road, this room, straight into the lobby. whatever else the address says stays
+  get link(){const x=new URLSearchParams(location.hash.slice(1));x.set('run',RUN.name);x.set('room',this.room.code);x.set('race','1');return location.origin+location.pathname+location.search+'#'+x}
   // ---------- who is here, and who rides against whom: those who wait on the same road are paired in the order of their labels, and a pair stays one until somebody leaves
   look(peers){this.peers=peers;const mine=peers.find(p=>p.sameTab);if(mine)this.me=mine.peer;if(!this.on)return;
     const all=peers.filter(p=>!p.sameTab&&p.kind==='viewer').map(p=>[p.peer,read(p)]).filter(q=>q[1]);this.other=null;
     if(this.ph==='lobby'&&this.me){const here=all.filter(([,d])=>d.road===RUN.name),free=[this.me,...here.filter(([,d])=>!d.vs||d.vs===this.me).map(q=>q[0])].sort(),i=free.indexOf(this.me)^1,w=free[i]||null;
-      if(w!==this.with){this.with=w;this.rdy=false;this.forget()}
-      if(!w)this.other=all.find(([,d])=>d.road!==RUN.name&&ROADS.some(r=>r.name===d.road))?.[1].road||null}
+      if(w!==this.with){this.left=!w&&!!this.with;this.with=w;this.rdy=false;this.forget()}
+      if(!w&&!this.room?.host)this.other=all.find(([,d])=>d.road!==RUN.name&&ROADS.some(r=>r.name===d.road))?.[1].road||null}
     const d=all.find(q=>q[0]===this.with)?.[1];this.there=!!d;this.idle=peers.filter(p=>!p.sameTab&&p.kind==='viewer').length;if(d)this.hear(d)}
   // the two clocks: each side says when it spoke, what it heard last and how long ago. the quickest round trip tells best how far apart they are
   hear(d){const t=now_();this.d=d;if(d.c&&d.c[0]!==this.heard?.[0]){this.at=t;const[said,echo,held]=d.c;this.heard=[said,t];
@@ -65,14 +71,18 @@ export class Race{
     let q=null;if(this.friend&&(this.ph==='ride'||this.ph==='end')){let v=g.v;if(g.done){const l=this.l;v=l&&t>l[0]?clamp((g.s-l[1])/(t-l[0])*1000,0,60):0;this.l=[t,g.s]}
       const k=this.stamp??t;q=[k,g.s,g.u,v,g.vu,g.acc||0,g.crash?0:g.held||0,g.moves.key,g.slip,g.crash?1:0,g.done?1:0].map(r3)}
     const go_=this.go&&{n:this.go.n,at:this.go.at,salt:this.go.salt,ride:this.go.ride};
-    this.room.presence({duo:{v:1,road:RUN.name,ph:this.ph,rdy:!!this.rdy,vs:this.with,sy:this.off!==null,hid:document.hidden,n:this.n,c:[r3(t),this.heard?this.heard[0]:0,this.heard?r3(t-this.heard[1]):0],go:go_||null,q,end:this.mine||0}}).catch(()=>{})}
+    const duo={v:1,road:RUN.name,ph:this.ph,rdy:!!this.rdy,vs:this.with,sy:this.off!==null,hid:document.hidden,n:this.n,c:[r3(t),this.heard?this.heard[0]:0,this.heard?r3(t-this.heard[1]):0],go:go_||null,q,end:this.mine||0};
+    // ready, start and finish must arrive: sent the sure way whenever one of them changes. where the rider is goes the fast way, a newer word comes soon
+    const k=JSON.stringify([duo.road,duo.ph,duo.rdy,duo.vs,duo.sy,duo.hid,duo.n,go_?.n,duo.end]);this.room.presence({duo},k!==this.sk);this.sk=k}
   // ---------- from one part to the next
-  enter(){if(this.on||!this.h.can())return;this.on=true;this.ph='lobby';this.with=null;this.rdy=false;this.go=null;this.forget();this.h.enter();this.look(this.peers);this.draw()}
-  leave(){if(!this.on)return;this.on=false;this.ph='lobby';this.with=null;this.go=null;this.rdy=false;this.g.mate=this.nico;this.g.aside=null;this.room?.presence({duo:null}).catch(()=>{});
-    try{const x=new URLSearchParams(location.hash.slice(1));if(x.has('race')){x.delete('race');history.replaceState(null,'','#'+x)}}catch(e){}this.h.leave();this.draw()}
+  enter(){if(this.on||!this.h.can())return;this.join();this.on=true;this.ph='lobby';this.with=null;this.left=false;this.rdy=false;this.go=null;this.forget();this.h.enter();this.look(this.peers);this.draw()}
+  leave(){if(!this.on)return;this.on=false;this.ph='lobby';this.with=null;this.go=null;this.rdy=false;this.g.mate=this.nico;this.g.aside=null;this.room?.presence({duo:null},true);this.sk=null;
+    // a room that didn't work is dropped, so the next try starts over. a dead link is taken out of the address too
+    const st=this.room?.state,dead=st==='missing'||st==='gone';if(st&&st!=='open'){this.room.close();this.room=null;this.peers=[]}
+    try{const x=new URLSearchParams(location.hash.slice(1));if(x.has('race')||dead&&x.has('room')){x.delete('race');if(dead)x.delete('room');history.replaceState(null,'','#'+x)}}catch(e){}this.h.leave();this.draw()}
   ready(){if(!this.on||this.ph==='ride'||this.ph==='count')return;if(this.ph==='end'&&!this.here){this.back();return}if(!this.with)return;this.rdy=!this.rdy||this.ph==='end';this.draw()}
   // the friend is gone: wait for him, or for somebody else, in the lobby
-  back(){this.ph='lobby';this.with=null;this.rdy=false;this.go=null;this.forget();this.g.mate=this.nico;this.g.aside=null;this.h.enter();this.look(this.peers)}
+  back(){this.ph='lobby';this.with=null;this.left=true;this.rdy=false;this.go=null;this.forget();this.g.mate=this.nico;this.g.aside=null;this.h.enter();this.look(this.peers)}
   get here(){return !!this.with&&this.there&&(this.ph==='lobby'||now_()-this.at<LOST)}
   count(o){this.n=o.n;this.mine=0;this.T=o.T;this.o=o;this.ph='count';this.draw()}
   begin(now){const g=this.g;this.ph='ride';this.rdy=false;this.mine=0;this.their=0;this.won=null;this.quit=false;this.l=null;this.qt=null;this.gapAt=0;if(!this.friend)this.friend=new Friend(g);this.friend.clear();g.mate=this.friend;const o=this.lead;g.aside=x=>x+o*.6;
@@ -93,7 +103,17 @@ export class Race{
   hide(id,x){const e=$(id);if(e&&e.hidden!==x)e.hidden=x}
   draw(){const l=this.lobby,w=this.with&&this.here;this.hide('duel',!l);this.hide('d_out',!(this.on&&this.ph==='end'));if(!l)return;const c=this.ph==='count',left=Math.ceil((this.T-now_())/1000);
     this.put('d_big',c?left>3?'Get ready':String(Math.max(1,left)):'Race a friend');
-    this.put('d_say',c?'':this.room===undefined?'Connecting: waiting for Claude to offer the live room':this.room&&this.wire!==true?'Connecting: the live room is there but not connected yet.\nIf this stays, sign in to Claude and reload.':this.room===null?`No live connection here (${this.code||'not offered'}).\nSign in to Claude and reload. People who only have the public link can't connect: they need an invite.`:this.other?`Your friend is on ${WORD(this.other)}. You both need the same road.`:!w?this.idle?'Somebody has this page open but hasn\'t pressed Race a friend yet. Pages here: '+(this.idle+1):'Waiting for your friend. They open this same page and press Race a friend.\nConnected. '+(this.me?'Nobody else is in the live room.':'The room has not answered yet.'):this.d?.hid?'Connected, but the other game is in the background.\nBoth have to be visible: use two windows side by side, not two tabs.':this.rdy&&!this.d?.rdy?'You are ready. Waiting for your friend.':this.d?.rdy&&!this.rdy?'Your friend is ready.':this.rdy?'Both ready.':'Your friend is here. First to the bottom wins.');
+    const R=this.room,st=R?.state,host=R?.host;
+    this.put('d_say',c?'':!R||st==='connecting'?host?'Setting up your race...':'Connecting to your friend...'
+      :st==='server'?`Can't reach the connection server${R.why?` (${R.why})`:''}.\nCheck your internet connection, then leave and try again.`
+      :st==='missing'?'This race link no longer works. Your friend may have closed the game.\nLeave, then press Race a friend to start your own race.'
+      :st==='blocked'?'Couldn\'t connect to your friend. A network or firewall is blocking the connection, which is common on work, school and some mobile networks.\nTry another network, like a phone hotspot.'
+      :st==='gone'?'Your friend left.\nAsk them for a new link, or leave and start your own race.'
+      :this.other?`Your friend is on ${WORD(this.other)}. You both need the same road.`
+      :!w?host?(this.idle?'Your friend is connected but hasn\'t pressed Race a friend yet.':(this.left?'Your friend left. ':'')+'Send this link to a friend and have them open it. They join this lobby.\nTesting alone? Paste it into a second window\'s address bar.')+(R.blocked?'\nSomebody tried to join, but a network blocked the connection.':'')
+        :this.left?'Your friend left the lobby. Waiting for them to come back.':'Connected. Waiting for your friend to press Race a friend.'
+      :this.d?.hid?'Connected, but the other game is in the background.\nBoth have to be visible: use two windows side by side, not two tabs.':this.rdy&&!this.d?.rdy?'You are ready. Waiting for your friend.':this.d?.rdy&&!this.rdy?'Your friend is ready.':this.rdy?'Both ready.':'Your friend is here. First to the bottom wins.');
+    const share=!c&&host&&st==='open'&&!w;this.hide('d_link',!share);if(share&&$('d_url').value!==this.link)$('d_url').value=this.link;
     this.hide('d_ready',c||!w);this.put('d_ready',this.rdy?'Not ready':'Ready');this.hide('d_go',c||!this.other);if(this.other)this.put('d_go',`Ride ${WORD(this.other)}`);this.hide('d_leave',c)}
   panel(){const g=this.g,m=this.mine,o=this.their,win=!o||m<=o,by=o?Math.abs(m-o)/1000:0,sec=x=>`${(x/1000).toFixed(1)} s`;
     this.put('e_who',o&&m===o?'Dead heat':win?'You win':'Your friend wins');this.put('e_by',o?`by ${by<.1?Math.max(.01,by).toFixed(2):by.toFixed(1)} s`:this.here?'your friend is still on the way':'your friend left');
