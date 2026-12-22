@@ -2,11 +2,13 @@
 // Each rider belongs to the page he is steered on. The other page moves a copy of him, runs the same moves on it, and puts it where he must be by now. Nobody can bump anybody.
 import {Ride,START,timeWorth} from './game.js';
 import {FINISH,RUN,clamp,mix,sst} from './world.js';
-import {ROADS,go} from './roads.js';
+import {ROADS} from './roads.js';
 import {Room,newCode,isCode} from './net.js';
 const $=id=>document.getElementById(id),ease=(x,to,rate,dt)=>to+(x-to)*Math.exp(-rate*dt),num=x=>Number.isFinite(x)?x:0,r3=x=>Math.round(x*1000)/1000,now_=()=>performance.now();
 const COUNT=4000,SEND=40,LOST=4000,FAR=6;   // ms from both being ready to the start. ms between two words. ms of silence after which somebody is gone. metres off after which the copy jumps instead of gliding
-const WORD=n=>ROADS.find(r=>r.name===n)?.word||'another road';
+// a room that stopped working: what to tell, back on the screen where one starts or joins a race
+const FAIL={missing:c=>`No race with code ${c}. Check the letters with your friend.`,gone:()=>'Your friend closed the race.',
+  blocked:()=>'Couldn\'t connect to your friend. A network or firewall is blocking it, which is common on work, school and some mobile networks.',server:(c,why)=>`Can't reach the connection server${why?` (${why})`:''}. Check your internet connection.`};
 
 // ---------- the friend's rider, as this page shows him. stands where Nico stands in the game (g.mate) and answers the same questions
 export class Friend{
@@ -39,24 +41,30 @@ const read=p=>{const d=p?.presence?.duo;if(!d||typeof d!=='object'||d.v!==1)retu
 export class Race{
   constructor(h){this.h=h;this.g=h.g;this.nico=h.g.mate;this.friend=null;this.on=false;this.ph='lobby';this.room=null;this.peers=[];this.me=null;this.with=null;this.n=0;this.shown='';this.tickAt=0;this.forget();
     const q=new URLSearchParams(location.search.slice(1)+'&'+location.hash.slice(1));this.auto=!!q.get('race');
-    const on=(id,f)=>{const e=$(id);if(e)e.onclick=()=>{e.blur();f()}};on('duo',()=>this.enter());on('d_ready',()=>this.ready());on('d_leave',()=>this.leave());on('d_out',()=>this.leave());on('d_copy',()=>{const u=$('d_url');(navigator.clipboard?navigator.clipboard.writeText(u.value):Promise.reject()).then(()=>{this.put('d_copy','Copied');setTimeout(()=>this.put('d_copy','Copy link'),1500)},()=>{u.focus();u.select()})});on('d_go',()=>{if(!this.other)return;const x=new URLSearchParams(location.hash.slice(1));x.set('race','1');location.hash=x.toString();go(this.other)});
+    const on=(id,f)=>{const e=$(id);if(e)e.onclick=()=>{e.blur();f()}};on('duo',()=>this.enter());on('d_ready',()=>this.ready());on('d_leave',()=>this.leave());on('d_out',()=>this.leave());on('d_make',()=>this.open(newCode(),true));
+    on('d_copy',()=>{const ok=x=>{this.put('d_copy',x);setTimeout(()=>this.put('d_copy','Copy link'),1500)};(navigator.clipboard?navigator.clipboard.writeText(this.link):Promise.reject()).then(()=>ok('Copied'),()=>ok('Couldn\'t copy'))});
+    // a code joins as soon as its fourth letter is in
+    const code=$('d_code');if(code)code.oninput=()=>{const v=code.value.toLowerCase().replace(/[^a-z]/g,'').slice(0,4);code.value=v.toUpperCase();if(v.length===4){code.value='';code.blur?.();this.open(v,false)}};
     // a race link pasted over this page only changes the hash, and the browser doesn't load it again: done here, so the road and room in it count
     addEventListener('hashchange',()=>{const c=new URLSearchParams(location.hash.slice(1)).get('room');if(isCode(c)&&c!==this.room?.code)location.reload()});
     this.beat=-1e9;setInterval(()=>this.say(),SEND)}
   get riding(){return this.on&&this.ph==='ride'}
   get lobby(){return this.on&&(this.ph==='lobby'||this.ph==='count')}
   forget(){this.rtts=[];this.off=null;this.heard=null;this.d=null;this.at=0}
-  // the room is made the first time one races: with a room code in the address this page joins it, otherwise it opens its own
-  join(){if(this.room)return;const c=new URLSearchParams(location.hash.slice(1)).get('room');this.room=isCode(c)?new Room(c,false):new Room(newCode(),true);this.room.onPeers(p=>this.look(p.peers))}
+  // host: this page opens the room with that code, otherwise it joins it
+  open(code,host){if(!this.on)return;this.drop();this.err='';this.room=new Room(code,host);this.room.onPeers(p=>this.look(p.peers));this.draw()}
+  drop(){this.room?.close();this.room=null;this.peers=[];this.with=null;this.left=false;this.rdy=false;this.forget()}
   // what the host sends a friend: this road, this room, straight into the lobby. whatever else the address says stays
   get link(){const x=new URLSearchParams(location.hash.slice(1));x.set('run',RUN.name);x.set('room',this.room.code);x.set('race','1');return location.origin+location.pathname+location.search+'#'+x}
   // ---------- who is here, and who rides against whom: those who wait on the same road are paired in the order of their labels, and a pair stays one until somebody leaves
   look(peers){this.peers=peers;const mine=peers.find(p=>p.sameTab);if(mine)this.me=mine.peer;if(!this.on)return;
-    const all=peers.filter(p=>!p.sameTab&&p.kind==='viewer').map(p=>[p.peer,read(p)]).filter(q=>q[1]);this.other=null;
+    const all=peers.filter(p=>!p.sameTab&&p.kind==='viewer').map(p=>[p.peer,read(p)]).filter(q=>q[1]);
     if(this.ph==='lobby'&&this.me){const here=all.filter(([,d])=>d.road===RUN.name),free=[this.me,...here.filter(([,d])=>!d.vs||d.vs===this.me).map(q=>q[0])].sort(),i=free.indexOf(this.me)^1,w=free[i]||null;
       if(w!==this.with){this.left=!w&&!!this.with;this.with=w;this.rdy=false;this.forget()}
-      if(!w&&!this.room?.host)this.other=all.find(([,d])=>d.road!==RUN.name&&ROADS.some(r=>r.name===d.road))?.[1].road||null}
+      // the friend goes to the host's road: this page is loaded again on it, straight back into the room
+      const h=!w&&!this.room.host&&all.find(([id])=>id===this.room.hostId)?.[1];if(h&&h.road!==RUN.name&&ROADS.some(r=>r.name===h.road))this.ride(h.road)}
     const d=all.find(q=>q[0]===this.with)?.[1];this.there=!!d;this.idle=peers.filter(p=>!p.sameTab&&p.kind==='viewer').length;if(d)this.hear(d)}
+  ride(road){const x=new URLSearchParams(location.hash.slice(1));if(x.get('run')===road)return;x.set('run',road);x.set('room',this.room.code);x.set('race','1');location.hash=x.toString();location.reload()}
   // the two clocks: each side says when it spoke, what it heard last and how long ago. the quickest round trip tells best how far apart they are
   hear(d){const t=now_();this.d=d;if(d.c&&d.c[0]!==this.heard?.[0]){this.at=t;const[said,echo,held]=d.c;this.heard=[said,t];
       if(echo>0){const trip=t-echo-held;if(trip>=0&&trip<3000){this.rtts.push([trip,said+trip/2-t]);if(this.rtts.length>60)this.rtts.shift();if(this.rtts.length>=4)this.off=this.rtts.reduce((a,b)=>b[0]<a[0]?b:a)[1]}}}
@@ -75,13 +83,12 @@ export class Race{
     // ready, start and finish must arrive: sent the sure way whenever one of them changes. where the rider is goes the fast way, a newer word comes soon
     const k=JSON.stringify([duo.road,duo.ph,duo.rdy,duo.vs,duo.sy,duo.hid,duo.n,go_?.n,duo.end]);this.room.presence({duo},k!==this.sk);this.sk=k}
   // ---------- from one part to the next
-  enter(){if(this.on||!this.h.can())return;this.join();this.on=true;this.ph='lobby';this.with=null;this.left=false;this.rdy=false;this.go=null;this.forget();this.h.enter();this.look(this.peers);this.draw()}
-  leave(){if(!this.on)return;this.on=false;this.ph='lobby';this.with=null;this.go=null;this.rdy=false;this.g.mate=this.nico;this.g.aside=null;this.room?.presence({duo:null},true);this.sk=null;
-    // a room that didn't work is dropped, so the next try starts over. a dead link is taken out of the address too
-    const st=this.room?.state,dead=st==='missing'||st==='gone';if(st&&st!=='open'){this.room.close();this.room=null;this.peers=[]}
-    try{const x=new URLSearchParams(location.hash.slice(1));if(x.has('race')||dead&&x.has('room')){x.delete('race');if(dead)x.delete('room');history.replaceState(null,'','#'+x)}}catch(e){}this.h.leave();this.draw()}
+  enter(){if(this.on||!this.h.can())return;this.on=true;this.ph='lobby';this.go=null;this.err='';this.drop();this.h.enter();
+    const c=new URLSearchParams(location.hash.slice(1)).get('room');if(isCode(c))this.open(c,false);else this.draw()}   // a race link names the room
+  leave(){if(!this.on)return;this.on=false;this.ph='lobby';this.with=null;this.go=null;this.rdy=false;this.g.mate=this.nico;this.g.aside=null;this.sk=null;this.drop();this.forgetLink();this.h.leave();this.draw()}
   ready(){if(!this.on||this.ph==='ride'||this.ph==='count')return;if(this.ph==='end'&&!this.here){this.back();return}if(!this.with)return;this.rdy=!this.rdy||this.ph==='end';this.draw()}
   // the friend is gone: wait for him, or for somebody else, in the lobby
+  forgetLink(){try{const x=new URLSearchParams(location.hash.slice(1));if(x.has('race')||x.has('room')){x.delete('race');x.delete('room');history.replaceState(null,'','#'+x)}}catch(e){}}
   back(){this.ph='lobby';this.with=null;this.left=true;this.rdy=false;this.go=null;this.forget();this.g.mate=this.nico;this.g.aside=null;this.h.enter();this.look(this.peers)}
   get here(){return !!this.with&&this.there&&(this.ph==='lobby'||now_()-this.at<LOST)}
   count(o){this.n=o.n;this.mine=0;this.T=o.T;this.o=o;this.ph='count';this.draw()}
@@ -101,27 +108,24 @@ export class Race{
     if(now-this.tickAt>100){this.tickAt=now;if(this.ph==='end')this.panel();this.draw()}}
   put(id,x){const e=$(id);if(e&&e.textContent!==x)e.textContent=x}
   hide(id,x){const e=$(id);if(e&&e.hidden!==x)e.hidden=x}
-  draw(){const l=this.lobby,w=this.with&&this.here;this.hide('duel',!l);this.hide('d_out',!(this.on&&this.ph==='end'));if(!l)return;const c=this.ph==='count',left=Math.ceil((this.T-now_())/1000);
-    this.put('d_big',c?left>3?'Get ready':String(Math.max(1,left)):'Race a friend');
-    const R=this.room,st=R?.state,host=R?.host;
-    this.put('d_say',c?'':!R||st==='connecting'?host?'Setting up your race...':'Connecting to your friend...'
-      :st==='server'?`Can't reach the connection server${R.why?` (${R.why})`:''}.\nCheck your internet connection, then leave and try again.`
-      :st==='missing'?'This race link no longer works. Your friend may have closed the game.\nLeave, then press Race a friend to start your own race.'
-      :st==='blocked'?'Couldn\'t connect to your friend. A network or firewall is blocking the connection, which is common on work, school and some mobile networks.\nTry another network, like a phone hotspot.'
-      :st==='gone'?'Your friend left.\nAsk them for a new link, or leave and start your own race.'
-      :this.other?`Your friend is on ${WORD(this.other)}. You both need the same road.`
-      :!w?host?(this.idle?'Your friend is connected but hasn\'t pressed Race a friend yet.':(this.left?'Your friend left. ':'')+'Send this link to a friend and have them open it. They join this lobby.\nTesting alone? Paste it into a second window\'s address bar.')+(R.blocked?'\nSomebody tried to join, but a network blocked the connection.':'')
-        :this.left?'Your friend left the lobby. Waiting for them to come back.':'Connected. Waiting for your friend to press Race a friend.'
+  draw(){const l=this.lobby;this.hide('duel',!l);this.hide('d_out',!(this.on&&this.ph==='end'));if(!l)return;const c=this.ph==='count',left=Math.ceil((this.T-now_())/1000);
+    if(this.ph==='lobby'&&FAIL[this.room?.state]){const R=this.room;this.err=FAIL[R.state](R.code.toUpperCase(),R.why);this.drop();this.forgetLink()}
+    const R=this.room,st=R?.state,host=R?.host,w=this.with&&this.here,pick=!c&&!R,show=!c&&host&&st==='open'&&!w;
+    this.put('d_big',c?left>3?'Get ready':String(Math.max(1,left)):'Race a friend');this.put('d_room',show?R.code.toUpperCase():'');this.hide('d_room',!show);
+    this.put('d_say',c?'':pick?this.err||'Start a race and tell your friend the code, or type theirs.'
+      :st==='connecting'?host?'Setting up your race...':`Joining race ${R.code.toUpperCase()}...`
+      :!w?host?(this.idle?'Your friend is connected but hasn\'t pressed Race a friend yet.':(this.left?'Your friend left. Waiting for someone to join with this code.':'Tell your friend this code. They press Race a friend and type it in.'))+(R.blocked?'\nSomebody tried to join, but a network blocked the connection.':'')
+        :this.left?'Your friend left the lobby. Waiting for them to come back.':'Connected. Waiting for your friend.'
       :this.d?.hid?'Connected, but the other game is in the background.\nBoth have to be visible: use two windows side by side, not two tabs.':this.rdy&&!this.d?.rdy?'You are ready. Waiting for your friend.':this.d?.rdy&&!this.rdy?'Your friend is ready.':this.rdy?'Both ready.':'Your friend is here. First to the bottom wins.');
-    const share=!c&&host&&st==='open'&&!w;this.hide('d_link',!share);if(share&&$('d_url').value!==this.link)$('d_url').value=this.link;
-    this.hide('d_ready',c||!w);this.put('d_ready',this.rdy?'Not ready':'Ready');this.hide('d_go',c||!this.other);if(this.other)this.put('d_go',`Ride ${WORD(this.other)}`);this.hide('d_leave',c)}
+    const was=$('d_pick')?.hidden;this.hide('d_pick',!pick);if(pick&&was)$('d_code')?.focus?.();
+    this.hide('d_ready',c||!w);this.put('d_ready',this.rdy?'Not ready':'Ready');this.hide('d_copy',!show);this.hide('d_leave',c)}
   panel(){const g=this.g,m=this.mine,o=this.their,win=!o||m<=o,by=o?Math.abs(m-o)/1000:0,sec=x=>`${(x/1000).toFixed(1)} s`;
     this.put('e_who',o&&m===o?'Dead heat':win?'You win':'Your friend wins');this.put('e_by',o?`by ${by<.1?Math.max(.01,by).toFixed(2):by.toFixed(1)} s`:this.here?'your friend is still on the way':'your friend left');
     this.put('e_t',sec(m));this.put('e_t_','your time');this.put('e_a',o?sec(o):'...');this.put('e_a_','your friend');this.put('e_b',`${Math.round(g.top*2.23694)} mph`);this.put('e_b_','top speed');
     this.put('e_do',!this.here?'back to waiting':this.rdy?'pressed, waiting for your friend':this.d?.rdy?'your friend wants another race':'race again');this.hide('e_next',true);$('e_go').style.visibility='';for(const k of['e_t_','e_a_'])$(k).classList.remove('new')}
   // keys that mean something else in a race. true: taken
   key(e){const c=e.code,hit=c==='Space'||c==='Enter';if(!this.on){if(c==='Digit2'&&!e.repeat&&$('fps').hidden&&this.h.can()){this.enter();return true}return false}
-    if(c==='Escape'){if(!e.repeat)this.leave();return true}if(/^Key[HFMXQ]$/.test(c))return false;
+    if(c==='Escape'){if(!e.repeat)this.leave();return true}if(e.target?.id==='d_code')return true;   // typing a codeif(/^Key[HFMXQ]$/.test(c))return false;
     if(this.lobby){if(hit||/^Arrow/.test(c))e.preventDefault();if(hit&&!e.repeat)this.ready();return true}
     return/^Key[PTCONK]$/.test(c)}
 }
