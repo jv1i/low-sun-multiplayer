@@ -34,8 +34,9 @@ export class Friend{
 }
 
 // ---------- what the other page says, checked: it comes from somebody else's browser
+export const clean=x=>typeof x==='string'?x.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,16):'';   // a name: no control or direction characters, short
 const read=p=>{const d=p?.presence?.duo;if(!d||typeof d!=='object'||d.v!==1)return null;const list=(a,n)=>Array.isArray(a)&&a.length>=n&&a.slice(0,n).every(Number.isFinite)?a.slice(0,n):null,o=d.go;
-  return{road:String(d.road),ph:String(d.ph),rdy:d.rdy===true,vs:typeof d.vs==='string'?d.vs:null,sy:d.sy===true,hid:d.hid===true,n:num(d.n),c:list(d.c,3),q:list(d.q,11),end:num(d.end),go:o&&[o.n,o.at,o.salt,o.ride].every(Number.isFinite)?{n:o.n,at:o.at,salt:clamp(Math.floor(o.salt),0,1e6),ride:clamp(Math.floor(o.ride),1,50)}:null}};
+  return{nm:clean(d.nm),road:String(d.road),ph:String(d.ph),rdy:d.rdy===true,vs:typeof d.vs==='string'?d.vs:null,sy:d.sy===true,hid:d.hid===true,n:num(d.n),c:list(d.c,3),q:list(d.q,11),end:num(d.end),go:o&&[o.n,o.at,o.salt,o.ride].every(Number.isFinite)?{n:o.n,at:o.at,salt:clamp(Math.floor(o.salt),0,1e6),ride:clamp(Math.floor(o.ride),1,50)}:null}};
 
 // ---------- the race: lobby, count, ride, end. h: what play.js lends (g, pop, can, enter, leave, start)
 export class Race{
@@ -47,7 +48,11 @@ export class Race{
     const code=$('d_code');if(code)code.oninput=()=>{const v=code.value.toLowerCase().replace(/[^a-z]/g,'').slice(0,4);code.value=v.toUpperCase();if(v.length===4){code.value='';code.blur?.();this.open(v,false)}};
     // a race link pasted over this page only changes the hash, and the browser doesn't load it again: done here, so the road and room in it count
     addEventListener('hashchange',()=>{const c=new URLSearchParams(location.hash.slice(1)).get('room');if(isCode(c)&&c!==this.room?.code)location.reload()});
+        // one's own name, kept apart from everything else the browser keeps
+    try{this.name=clean(localStorage.getItem('low-sun-name'))}catch(e){this.name=''}const nm=$('d_name');if(nm){nm.value=this.name;nm.oninput=()=>{this.name=clean(nm.value);try{localStorage.setItem('low-sun-name',this.name)}catch(e){}}}
     this.beat=-1e9;setInterval(()=>this.say(),SEND)}
+  // the friend as words: a name, or what stands for one
+  them(x='Your friend'){return this.d?.nm||x}
   get riding(){return this.on&&this.ph==='ride'}
   get lobby(){return this.on&&(this.ph==='lobby'||this.ph==='count')}
   forget(){this.rtts=[];this.off=null;this.heard=null;this.d=null;this.at=0}
@@ -69,8 +74,8 @@ export class Race{
   hear(d){const t=now_();this.d=d;if(d.c&&d.c[0]!==this.heard?.[0]){this.at=t;const[said,echo,held]=d.c;this.heard=[said,t];
       if(echo>0){const trip=t-echo-held;if(trip>=0&&trip<3000){this.rtts.push([trip,said+trip/2-t]);if(this.rtts.length>60)this.rtts.shift();if(this.rtts.length>=4)this.off=this.rtts.reduce((a,b)=>b[0]<a[0]?b:a)[1]}}}
     if(d.go&&d.go.n!==this.n&&this.lead===-1&&this.rdy&&this.off!==null&&(this.ph==='lobby'||this.ph==='end')){const T=d.go.at-this.off;if(T>t-1500&&T<t+COUNT+2000)this.count({...d.go,T})}
-    if(this.friend&&d.n===this.n&&(this.ph==='ride'||this.ph==='end')){if(d.q&&this.off!==null&&d.q[0]!==this.qt){this.qt=d.q[0];const was=this.friend.down;this.friend.hear(d.q.slice(1),(t-(d.q[0]-this.off))/1000);if(this.friend.down&&!was&&this.ph==='ride')this.h.pop('Friend crashed','')}
-      if(d.end>0&&!this.their){this.their=d.end;if(this.ph==='ride')this.h.pop('Friend has finished','keep going',1500,1)}}}
+    if(this.friend&&d.n===this.n&&(this.ph==='ride'||this.ph==='end')){if(d.q&&this.off!==null&&d.q[0]!==this.qt){this.qt=d.q[0];const was=this.friend.down;this.friend.hear(d.q.slice(1),(t-(d.q[0]-this.off))/1000);if(this.friend.down&&!was&&this.ph==='ride')this.h.pop(`${this.them('Friend')} crashed`,'')}
+      if(d.end>0&&!this.their){this.their=d.end;if(this.ph==='ride')this.h.pop(`${this.them('Friend')} has finished`,'keep going',1500,1)}}}
   // 1: this page names the start, -1: the other one does
   get lead(){return this.with&&this.me?this.me<this.with?1:-1:0}
   say(){if(!this.on||!this.room)return;const t=now_(),g=this.g;try{this.look(this.room.peers())}catch(e){}if(this.ph==='lobby'&&t-this.beat<150)return;this.beat=t;
@@ -79,9 +84,9 @@ export class Race{
     let q=null;if(this.friend&&(this.ph==='ride'||this.ph==='end')){let v=g.v;if(g.done){const l=this.l;v=l&&t>l[0]?clamp((g.s-l[1])/(t-l[0])*1000,0,60):0;this.l=[t,g.s]}
       const k=this.stamp??t;q=[k,g.s,g.u,v,g.vu,g.acc||0,g.crash?0:g.held||0,g.moves.key,g.slip,g.crash?1:0,g.done?1:0].map(r3)}
     const go_=this.go&&{n:this.go.n,at:this.go.at,salt:this.go.salt,ride:this.go.ride};
-    const duo={v:1,road:RUN.name,ph:this.ph,rdy:!!this.rdy,vs:this.with,sy:this.off!==null,hid:document.hidden,n:this.n,c:[r3(t),this.heard?this.heard[0]:0,this.heard?r3(t-this.heard[1]):0],go:go_||null,q,end:this.mine||0};
+    const duo={v:1,nm:this.name,road:RUN.name,ph:this.ph,rdy:!!this.rdy,vs:this.with,sy:this.off!==null,hid:document.hidden,n:this.n,c:[r3(t),this.heard?this.heard[0]:0,this.heard?r3(t-this.heard[1]):0],go:go_||null,q,end:this.mine||0};
     // ready, start and finish must arrive: sent the sure way whenever one of them changes. where the rider is goes the fast way, a newer word comes soon
-    const k=JSON.stringify([duo.road,duo.ph,duo.rdy,duo.vs,duo.sy,duo.hid,duo.n,go_?.n,duo.end]);this.room.presence({duo},k!==this.sk);this.sk=k}
+    const k=JSON.stringify([duo.nm,duo.road,duo.ph,duo.rdy,duo.vs,duo.sy,duo.hid,duo.n,go_?.n,duo.end]);this.room.presence({duo},k!==this.sk);this.sk=k}
   // ---------- from one part to the next
   enter(){if(this.on||!this.h.can())return;this.on=true;this.ph='lobby';this.go=null;this.err='';this.drop();this.h.enter();
     const c=new URLSearchParams(location.hash.slice(1)).get('room');if(isCode(c))this.open(c,false);else this.draw()}   // a race link names the room
@@ -103,9 +108,14 @@ export class Race{
   tick(now){this.stamp=now;if(this.auto&&this.h.can()){this.auto=false;this.enter()}
     if(!this.on)return;
     if(this.ph==='count'){if(!this.here||this.lead===1&&this.T-now<1200&&this.d?.n!==this.n)this.back();else if(now>=this.T)this.begin(now)}
-    if(this.riding){const g=this.g,f=this.friend;if(!this.here&&!this.quit&&!this.their){this.quit=true;this.h.pop('Your friend left','',1800,1)}
-      if(now-this.gapAt>200){this.gapAt=now;const d=Math.round(f.gap*3.28084);$('clock').lastChild.textContent=this.their?'friend has finished':!f.fresh?this.quit?'friend left':'waiting for signal':d?`friend ${Math.abs(d)} ft ${d>0?'ahead':'behind'}`:'side by side'}}
+    if(this.riding){const g=this.g,f=this.friend;if(!this.here&&!this.quit&&!this.their){this.quit=true;this.h.pop(`${this.them()} left`,'',1800,1)}
+      if(now-this.gapAt>200){this.gapAt=now;const d=Math.round(f.gap*3.28084);$('clock').lastChild.textContent=this.their?`${this.them('friend')} has finished`:!f.fresh?this.quit?`${this.them('friend')} left`:'waiting for signal':d?`${this.them('friend')} ${Math.abs(d)} ft ${d>0?'ahead':'behind'}`:'side by side'}}
     if(now-this.tickAt>100){this.tickAt=now;if(this.ph==='end')this.panel();this.draw()}}
+  // the friend's name over his head, where this picture's camera sees it. v: what play.js draws
+  tag(v){const m=this.riding||this.ph==='end'?v.mate:null;let x=0,y=0,z=0;
+    // a little over his head: he leans into a bend, so the head is off the line straight up from the board
+    if(m){const c=v.c,{P,up,r}=m.r,a=Math.cos(m.lean)*1.8,b=Math.sin(m.lean)*1.8,d=[0,1,2].map(i=>P[i]+up[i]*a+r[i]*b-c.c[i]),dot=a=>a[0]*d[0]+a[1]*d[1]+a[2]*d[2],f=1/Math.tan(c.fov*Math.PI/360);z=dot(c.F);if(z>1){x=(1+dot(c.R)/z*f)/2*innerWidth;y=(1-dot(c.U)/z*f*innerWidth/innerHeight)/2*innerHeight}}
+    this.hide('tag',!(z>1));if(z>1){this.put('tag',this.them('Friend'));$('tag').style.transform=`translate(${x.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-100%)`}}
   put(id,x){const e=$(id);if(e&&e.textContent!==x)e.textContent=x}
   hide(id,x){const e=$(id);if(e&&e.hidden!==x)e.hidden=x}
   draw(){const l=this.lobby;this.hide('duel',!l);this.hide('d_out',!(this.on&&this.ph==='end'));if(!l)return;const c=this.ph==='count',left=Math.ceil((this.T-now_())/1000);
@@ -116,16 +126,16 @@ export class Race{
       :st==='connecting'?host?'Setting up your race...':`Joining race ${R.code.toUpperCase()}...`
       :!w?host?(this.idle?'Your friend is connected but hasn\'t pressed Race a friend yet.':(this.left?'Your friend left. Waiting for someone to join with this code.':'Tell your friend this code. They press Race a friend and type it in.'))+(R.blocked?'\nSomebody tried to join, but a network blocked the connection.':'')
         :this.left?'Your friend left the lobby. Waiting for them to come back.':'Connected. Waiting for your friend.'
-      :this.d?.hid?'Connected, but the other game is in the background.\nBoth have to be visible: use two windows side by side, not two tabs.':this.rdy&&!this.d?.rdy?'You are ready. Waiting for your friend.':this.d?.rdy&&!this.rdy?'Your friend is ready.':this.rdy?'Both ready.':'Your friend is here. First to the bottom wins.');
+      :this.d?.hid?'Connected, but the other game is in the background.\nBoth have to be visible: use two windows side by side, not two tabs.':this.rdy&&!this.d?.rdy?`You are ready. Waiting for ${this.them('your friend')}.`:this.d?.rdy&&!this.rdy?`${this.them()} is ready.`:this.rdy?'Both ready.':`${this.them()} is here. First to the bottom wins.`);
     const was=$('d_pick')?.hidden;this.hide('d_pick',!pick);if(pick&&was)$('d_code')?.focus?.();
-    this.hide('d_ready',c||!w);this.put('d_ready',this.rdy?'Not ready':'Ready');this.hide('d_copy',!show);this.hide('d_leave',c)}
+    this.hide('d_me',c);this.hide('d_ready',c||!w);this.put('d_ready',this.rdy?'Not ready':'Ready');this.hide('d_copy',!show);this.hide('d_leave',c)}
   panel(){const g=this.g,m=this.mine,o=this.their,win=!o||m<=o,by=o?Math.abs(m-o)/1000:0,sec=x=>`${(x/1000).toFixed(1)} s`;
-    this.put('e_who',o&&m===o?'Dead heat':win?'You win':'Your friend wins');this.put('e_by',o?`by ${by<.1?Math.max(.01,by).toFixed(2):by.toFixed(1)} s`:this.here?'your friend is still on the way':'your friend left');
-    this.put('e_t',sec(m));this.put('e_t_','your time');this.put('e_a',o?sec(o):'...');this.put('e_a_','your friend');this.put('e_b',`${Math.round(g.top*2.23694)} mph`);this.put('e_b_','top speed');
+    this.put('e_who',o&&m===o?'Dead heat':win?'You win':`${this.them()} wins`);this.put('e_by',o?`by ${by<.1?Math.max(.01,by).toFixed(2):by.toFixed(1)} s`:this.here?'your friend is still on the way':'your friend left');
+    this.put('e_t',sec(m));this.put('e_t_','your time');this.put('e_a',o?sec(o):'...');this.put('e_a_',this.them('your friend'));this.put('e_b',`${Math.round(g.top*2.23694)} mph`);this.put('e_b_','top speed');
     this.put('e_do',!this.here?'back to waiting':this.rdy?'pressed, waiting for your friend':this.d?.rdy?'your friend wants another race':'race again');this.hide('e_next',true);$('e_go').style.visibility='';for(const k of['e_t_','e_a_'])$(k).classList.remove('new')}
   // keys that mean something else in a race. true: taken
   key(e){const c=e.code,hit=c==='Space'||c==='Enter';if(!this.on){if(c==='Digit2'&&!e.repeat&&$('fps').hidden&&this.h.can()){this.enter();return true}return false}
-    if(c==='Escape'){if(!e.repeat)this.leave();return true}if(e.target?.id==='d_code')return true;   // typing a codeif(/^Key[HFMXQ]$/.test(c))return false;
+    if(c==='Escape'){if(!e.repeat)this.leave();return true}if(e.target?.tagName==='INPUT'){if(c==='Enter')e.target.blur();return true}   // typing a code or a nameif(/^Key[HFMXQ]$/.test(c))return false;
     if(this.lobby){if(hit||/^Arrow/.test(c))e.preventDefault();if(hit&&!e.repeat)this.ready();return true}
     return/^Key[PTCONK]$/.test(c)}
 }
